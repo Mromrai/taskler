@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:hive_flutter/hive_flutter.dart';
+import 'package:provider/provider.dart';
 import 'package:taskly/models/Task.dart';
+import 'package:taskly/providers/task_provider.dart';
+import 'package:taskly/services/sync_manager.dart';
 
 class Homepage extends StatefulWidget {
   const Homepage({super.key});
@@ -12,19 +14,29 @@ class Homepage extends StatefulWidget {
 class _HomepageState extends State<Homepage> {
   late double _deviceheight, _devicewidth;
   String? _newtaskrecord;
-  Box? _box;
+
+  // Reference to SyncManager for pending syncs indicator
+  final SyncManager _syncManager = SyncManager();
+
   @override
   Widget build(BuildContext context) {
     _deviceheight = MediaQuery.of(context).size.height;
     _devicewidth = MediaQuery.of(context).size.width;
+
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
         toolbarHeight: _deviceheight * 0.15,
         backgroundColor: Colors.redAccent,
-        title: Text(
-          "Taskly",
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 43),
+        title: Column(
+          children: [
+            const Text(
+              "Taskly",
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 43),
+            ),
+            // Display pending syncs counter
+            _buildPendingSyncsIndicator(),
+          ],
         ),
       ),
       body: _tasksview(),
@@ -32,84 +44,86 @@ class _HomepageState extends State<Homepage> {
     );
   }
 
+  /// Widget to display pending syncs counter
+  Widget _buildPendingSyncsIndicator() {
+    return ValueListenableBuilder<int>(
+      valueListenable: _syncManager.pendingSyncCount,
+      builder: (context, count, child) {
+        if (count == 0) {
+          return const SizedBox.shrink();
+        }
+        return Container(
+          margin: const EdgeInsets.only(top: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.orange,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.sync, size: 14, color: Colors.white),
+              const SizedBox(width: 4),
+              Text(
+                '$count pending',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _addtask() {
     return FloatingActionButton(
       backgroundColor: Colors.red,
       onPressed: () {
-        _displaytask(); // This calls the pop-up function
+        _displaytask();
       },
-      child: Icon(Icons.add, color: Colors.black),
+      child: const Icon(Icons.add, color: Colors.black),
     );
   }
 
   Widget _tasksview() {
-    return FutureBuilder(
-      future: Hive.openBox("task"),
-      builder: (BuildContext _context, AsyncSnapshot _snapshot) {
-        if (_snapshot.connectionState == ConnectionState.done) {
-          _box = _snapshot.data;
-
-          // --- THIS IS THE CRITICAL WRAPPER ---
-          // It listens for changes to the box and rebuilds
-          return ValueListenableBuilder(
-            valueListenable: _box!.listenable(),
-            builder: (context, Box box, _) {
-              // Now, when you tap the ListTile, this builder will
-              // re-run and call _tasklist() again.
-              return _tasklist();
-            },
-          );
-          // --- END OF WRAPPER ---
-        } else {
-          return Center(child: CircularProgressIndicator.adaptive());
+    return Consumer<TaskProvider>(
+      builder: (context, taskProvider, child) {
+        if (taskProvider.isLoading) {
+          return const Center(child: CircularProgressIndicator.adaptive());
         }
+        return _tasklist(taskProvider.tasks);
       },
     );
   }
 
-  Widget _tasklist() {
-    List tasks = _box!.values.toList();
-
+  Widget _tasklist(List<Task> tasks) {
     return ListView.builder(
       itemCount: tasks.length,
-      itemBuilder: (BuildContext _context, int _index) {
-        final task = tasks[_index] as Task;
+      itemBuilder: (BuildContext context, int index) {
+        final task = tasks[index];
 
-        // --- WRAP YOUR LISTTILE WITH THE DISMISSIBLE WIDGET ---
         return Dismissible(
-          // --- 1. PROVIDE A UNIQUE KEY ---
-          // This is essential for Flutter to track the widget.
-          key: Key(task.timestamp.toString() + _index.toString()),
-
-          // --- 2. SET THE SWIPE DIRECTION ---
-          direction: DismissDirection.endToStart, // Swipe from right-to-left
-          // --- 3. THIS IS THE FUNCTION THAT RUNS AFTER SWIPING ---
+          key: Key(task.timestamp.toString() + index.toString()),
+          direction: DismissDirection.endToStart,
           onDismissed: (direction) {
-            // Delete the task from the Hive box at its index
-            _box!.deleteAt(_index);
+            // Delete task using Provider
+            context.read<TaskProvider>().deleteTask(index);
           },
-
-          // --- 4. THIS IS THE RED "DELETE" BACKGROUND ---
           background: Container(
             color: Colors.red,
             alignment: Alignment.centerRight,
-            padding: EdgeInsets.symmetric(horizontal: 20.0),
-            child: Icon(Icons.delete, color: Colors.white),
+            padding: const EdgeInsets.symmetric(horizontal: 20.0),
+            child: const Icon(Icons.delete, color: Colors.white),
           ),
-
-          // --- 5. YOUR LISTTILE IS THE 'CHILD' ---
           child: ListTile(
             onTap: () {
-              // This is your existing code to toggle the task
-              Task updatedTask = Task(
-                content: task.content,
-                timestamp: task.timestamp,
-                done: !task.done,
-              );
-              _box!.putAt(_index, updatedTask);
+              // Toggle task using Provider
+              context.read<TaskProvider>().toggleTask(index);
             },
-
-            // Your existing UI code
             title: Text(
               task.content,
               style: TextStyle(
@@ -129,26 +143,15 @@ class _HomepageState extends State<Homepage> {
     );
   }
 
-  // Add this function inside your _HomepageState class
   void _addTask() {
-    // Check if the user actually typed something
     if (_newtaskrecord != null && _newtaskrecord!.isNotEmpty) {
-      // Create a new Task object
-      final newTask = Task(
-        content: _newtaskrecord!,
-        timestamp: DateTime.now(),
-        done: false,
-      );
+      // Add task using Provider
+      context.read<TaskProvider>().addTask(_newtaskrecord!);
 
-      // Add the new task to the box
-      _box!.add(newTask);
-
-      // Reset the text field for the next time
       setState(() {
         _newtaskrecord = null;
       });
 
-      // Close the pop-up dialog
       Navigator.pop(context);
     }
   }
@@ -156,41 +159,33 @@ class _HomepageState extends State<Homepage> {
   void _displaytask() {
     showDialog(
       context: context,
-      builder: (BuildContext _context) {
+      builder: (BuildContext context) {
         return AlertDialog(
-          title: Text("Add new Task!"),
+          title: const Text("Add new Task!"),
           content: TextField(
-            // --- UPDATED THIS ---
-            // This saves the task when the user presses 'submit' on the keyboard
             onSubmitted: (_value) {
-              _addTask(); // Call your new save function
+              _addTask();
             },
-            // ---
             onChanged: (_value) {
               setState(() {
                 _newtaskrecord = _value;
               });
             },
           ),
-
-          // --- ADD THESE ACTIONS (BUTTONS) ---
           actions: [
-            // Cancel Button
             TextButton(
-              child: Text("Cancel"),
+              child: const Text("Cancel"),
               onPressed: () {
-                Navigator.pop(context); // Just close the dialog
+                Navigator.pop(context);
               },
             ),
-            // Add Button
             TextButton(
-              child: Text("Add"),
+              child: const Text("Add"),
               onPressed: () {
-                _addTask(); // Call your new save function
+                _addTask();
               },
             ),
           ],
-          // --- END OF ADDITION ---
         );
       },
     );
